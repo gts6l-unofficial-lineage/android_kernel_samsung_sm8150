@@ -411,7 +411,12 @@ kgsl_mem_entry_destroy(struct kref *kref)
 
 	switch (memtype) {
 	case KGSL_MEM_ENTRY_ION:
-		kgsl_destroy_ion(entry->priv_data);
+		/*
+		 * If the unmap failed the buffer is still mapped in the
+		 * iommu: keep the dma-buf attachment instead of releasing it.
+		 */
+		if (!(entry->memdesc.priv & KGSL_MEMDESC_MAPPED))
+			kgsl_destroy_ion(entry->priv_data);
 		break;
 	default:
 		break;
