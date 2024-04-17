@@ -1665,8 +1665,15 @@ static uint32_t util_gen_new_ie(uint8_t *ie, uint32_t ielen,
 	tmp_old = util_scan_find_ie(WLAN_ELEMID_SSID, ie, ielen);
 	tmp_old = (tmp_old) ? tmp_old + tmp_old[1] + 2 : ie;
 
+	if (((tmp_old + 2) - ie) >= ielen) {
+		qdf_mem_free(sub_copy);
+		return 0;
+	}
+
 	while (tmp_old + tmp_old[1] + 2 - ie <= ielen) {
 		if (tmp_old[0] == 0) {
+			if (((tmp_old + 1 + 2) - ie) >= ielen)
+				break;
 			tmp_old++;
 			continue;
 		}
@@ -1712,7 +1719,8 @@ static uint32_t util_gen_new_ie(uint8_t *ie, uint32_t ielen,
 						pos += tmp_old[1] + 2;
  					}
  				}
- 			} else if (tmp_old[0] == WLAN_ELEMID_EXTN_ELEM) {
+ 			} else if (tmp_old[0] == WLAN_ELEMID_EXTN_ELEM &&
+				   tmp_rem_len >= (2 + 1)) {
  				if (tmp_old[2] == tmp[2]) {
  					/* same ie, copy from subelement */
 					if ((pos + tmp[1] + 2) <=
@@ -1740,7 +1748,7 @@ static uint32_t util_gen_new_ie(uint8_t *ie, uint32_t ielen,
  			}
 		}
 
-		if (tmp_old + tmp_old[1] + 2 - ie == ielen)
+		if (((tmp_old + tmp_old[1] + 2) - ie) >= (ielen - 2))
 			break;
 
 		tmp_old += tmp_old[1] + 2;
@@ -1759,7 +1767,7 @@ static uint32_t util_gen_new_ie(uint8_t *ie, uint32_t ielen,
 				pos += tmp_new[1] + 2;
  			}
  		}
-		if (tmp_new + tmp_new[1] + 2 - sub_copy == subie_len)
+		if (((tmp_new + tmp_new[1] + 2) - sub_copy) >= (subie_len - 1))
 			break;
 		tmp_new += tmp_new[1] + 2;
 	}
