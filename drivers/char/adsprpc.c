@@ -1585,17 +1585,27 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 			continue;
 		if (ctx->maps[i])
 			continue;
-		if (ctx->overps[oix]->offset == 0)
+		if (ctx->overps[oix]->offset == 0) {
+			/* Check for overflow before align */
+			VERIFY(err, copylen <= (SIZE_MAX - (BALIGN - 1)));
+			if (err) {
+				err = -EINVAL;
+				goto bail;
+			}
 			copylen = ALIGN(copylen, BALIGN);
+		}
 		mstart = ctx->overps[oix]->mstart;
 		mend = ctx->overps[oix]->mend;
 		VERIFY(err, (mend - mstart) <= LONG_MAX);
 		if (err)
 			goto bail;
-		copylen += mend - mstart;
-		VERIFY(err, copylen >= 0);
-		if (err)
+		/* Check the overflow for the payload */
+		VERIFY(err, copylen <= (SIZE_MAX - (mend - mstart)));
+		if (err) {
+			err = -EINVAL;
 			goto bail;
+		}
+		copylen += mend - mstart;
 	}
 	ctx->used = copylen;
 
