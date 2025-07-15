@@ -1659,6 +1659,21 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 			}
 			pages[idx].addr = map->phys + offset;
 			pages[idx].size = num << PAGE_SHIFT;
+			/*
+			 * Check for page range overflow and validate that the
+			 * page range is not greater than the map buffer range.
+			 */
+			VERIFY(err, pages[idx].addr <=
+					(U64_MAX - pages[idx].size) &&
+				(pages[idx].addr + pages[idx].size) <=
+					(map->phys + map->size));
+			if (err) {
+				pr_err("adsprpc: %s: invalid buffer addr 0x%llx len 0x%zx IPA 0x%llx size 0x%zx fd %d\n",
+					__func__, buf, len, map->phys,
+					map->size, map->fd);
+				err = -EFAULT;
+				goto bail;
+			}
 		}
 		rpra[i].buf.pv = lrpra[i].buf.pv = buf;
 	}
