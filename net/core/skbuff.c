@@ -2829,8 +2829,11 @@ skb_zerocopy(struct sk_buff *to, struct sk_buff *from, int len, int hlen)
 	to->len += len + plen;
 	to->data_len += len + plen;
 
-	if (unlikely(skb_orphan_frags(from, GFP_ATOMIC)))
+	if (unlikely(skb_orphan_frags(from, GFP_ATOMIC))) {
+		if (j > 0)
+			put_page(page);
 		return -ENOMEM;
+	}
 
 	skb_zerocopy_clone(to, from, GFP_ATOMIC);
 
