@@ -1922,11 +1922,27 @@ out_ret:
 	return retval;
 }
 
+#ifdef CONFIG_KSU_MANUAL_HOOK
+extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,
+				    struct user_arg_ptr *argv,
+				    struct user_arg_ptr *envp, int *flags);
+extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
+					void *argv, void *envp, int *flags);
+#endif
+
 static int do_execveat_common(int fd, struct filename *filename,
 			      struct user_arg_ptr argv,
 			      struct user_arg_ptr envp,
 			      int flags)
 {
+#ifdef CONFIG_KSU_MANUAL_HOOK
+	ksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);
+	/*
+	 * No argv here: the driver's su log reads this argument as a kernel
+	 * array of strings, which struct user_arg_ptr is not.
+	 */
+	ksu_handle_execveat_sucompat(&fd, &filename, NULL, NULL, NULL);
+#endif
 	return __do_execve_file(fd, filename, argv, envp, flags, NULL);
 }
 
