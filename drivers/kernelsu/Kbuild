@@ -117,35 +117,13 @@ endif
 
 obj-$(CONFIG_KSU) += kernelsu.o
 
-LPATH := /usr/bin/env PATH="$$PATH":/usr/bin:/usr/local/bin
-MDIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
-
-# Check if this is a git repository
-# Try to detect Git repo intelligently
-GIT_ROOT := $(shell cd $(MDIR) && $(LPATH) git rev-parse --show-toplevel 2>/dev/null)
-ifneq ($(GIT_ROOT),)
-KERNEL_GIT_ROOT := $(shell cd $(srctree) && $(LPATH) git rev-parse --show-toplevel 2>/dev/null)
-ifneq ($(GIT_ROOT),$(KERNEL_GIT_ROOT))
-# Only set version if it's a different repo from kernel
-$(shell cd $(GIT_ROOT) && [ -f .git/shallow ] && $(LPATH) git fetch --unshallow 2>/dev/null || true)
-KSU_GIT_VERSION := $(shell cd $(GIT_ROOT) && $(LPATH) git rev-list --count HEAD 2>/dev/null)
-KSU_GIT_TAG := $(shell cd $(GIT_ROOT) && $(LPATH) git describe --tags --abbrev=0 2>/dev/null)
-KSU_GIT_VERSION_VALID := 1
-$(info -- KernelSU-Next Git repo detected at: $(GIT_ROOT))
-endif
-endif
-
-# Calculate version if git version is available
-ifdef KSU_GIT_VERSION_VALID
-$(eval KSU_VERSION=$(shell expr 30000 + $(KSU_GIT_VERSION) + 289))
+# This copy of the driver is part of the kernel tree, not a git repository of
+# its own, so the version cannot be counted from the KernelSU-Next history and
+# no git command is run at build time. It is pinned to the imported commit:
+# e5f5ec99 on the legacy branch is commit number 3038, and 30000 + 3038 + 289
+# (the offset of the legacy branch) = 33327. Its last tag is v3.4.0-legacy.
+KSU_VERSION := 33327
 $(info -- KernelSU-Next version: $(KSU_VERSION))
-else
-# If there is no .git directory, use default version
-$(warning "KSU_GIT_VERSION not defined! It is better to make KernelSU-Next a git repository!")
-KSU_VERSION_FALLBACK := 1
-$(info -- KernelSU-Next version fallback: $(KSU_VERSION_FALLBACK))
-KSU_VERSION := $(KSU_VERSION_FALLBACK)
-endif
 
 # Allow integrators to pin the reported version (e.g. when backporting
 # onto release branches where the commit count does not match releases)
@@ -158,13 +136,7 @@ $(info -- KernelSU-Next version override: $(KSU_VERSION))
 endif
 ccflags-y += -DKSU_VERSION=$(KSU_VERSION)
 
-ifdef KSU_GIT_VERSION_VALID
-$(eval KSU_VERSION_TAG=$(KSU_GIT_TAG))
-else
-$(warning "KSU_VERSION_TAG not defined! It is better to make KernelSU-Next a git submodule!")
-KSU_VERSION_TAG_FALLBACK := v0.0.1
-KSU_VERSION_TAG=$(KSU_VERSION_TAG_FALLBACK)
-endif
+KSU_VERSION_TAG := v3.4.0-legacy
 
 ifdef KSU_VERSION_TAG_OVERRIDE
 KSU_VERSION_TAG := $(KSU_VERSION_TAG_OVERRIDE)
@@ -217,111 +189,59 @@ $(info -- KernelSU-Next: Hook mode: Manual)
 endif
 endif
 
+# "make clean" reads this file without a configuration; only a real build of
+# the driver has requirements.
+ifneq ($(CONFIG_KSU),)
 ifneq ($(HAVE_KSU_HOOK),0)
 $(error -- KernelSU-Next: No hooks were defined, please integrate manual hooks in your kernel!)
 endif
 
-# some backports
+# Backports the driver relies on. Upstream patches the kernel sources with
+# sed at this point when one of them is missing. A build must never modify the
+# tree, so here they are plain requirements: this kernel carries them as
+# ordinary commits, and the build stops if one has gone missing.
 ifneq ($(shell grep -Eq "^static int can_umount" $(srctree)/fs/namespace.c; echo $$?),0)
-$(info -- KSU_NEXT: adding function 'static int can_umount(const struct path *path, int flags);' to $(srctree)/fs/namespace.c)
-CAN_UMOUNT = static int can_umount(const struct path *path, int flags)\n\
-{\n\t\
-        struct mount *mnt = real_mount(path->mnt);\n\t\
-        if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))\n\t\t\
-                return -EINVAL;\n\t\
-        if (!may_mount())\n\t\t\
-                return -EPERM;\n\t\
-        if (path->dentry != path->mnt->mnt_root)\n\t\t\
-                return -EINVAL;\n\t\
-        if (!check_mnt(mnt))\n\t\t\
-                return -EINVAL;\n\t\
-        if (mnt->mnt.mnt_flags & MNT_LOCKED)\n\t\t\
-                return -EINVAL;\n\t\
-        if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))\n\t\t\
-                return -EPERM;\n\t\
-        return 0;\n\
-}\n
-$(shell sed -i '/^static bool is_mnt_ns_file/i $(CAN_UMOUNT)' $(srctree)/fs/namespace.c;)
+$(error -- KernelSU-Next: fs/namespace.c has no can_umount())
 endif
 
 ifneq ($(shell grep -Eq "^int path_umount" $(srctree)/fs/namespace.c; echo $$?),0)
-$(info -- KSU_NEXT: adding function 'int path_umount(struct path *path, int flags);' to $(srctree)/fs/namespace.c)
-PATH_UMOUNT = int path_umount(struct path *path, int flags)\n\
-{\n\t\
-        struct mount *mnt = real_mount(path->mnt);\n\t\
-        int ret;\n\t\
-        ret = can_umount(path, flags);\n\t\
-        if (!ret)\n\t\t\
-                ret = do_umount(mnt, flags);\n\t\
-        dput(path->dentry);\n\t\
-        mntput_no_expire(mnt);\n\t\
-        return ret;\n\
-}\n
-$(shell sed -i '/^static bool is_mnt_ns_file/i $(PATH_UMOUNT)' $(srctree)/fs/namespace.c;)
+$(error -- KernelSU-Next: fs/namespace.c has no path_umount())
 endif
 
 ifneq ($(shell grep -Eq "^int path_umount" $(srctree)/fs/internal.h; echo $$?),0)
-$(shell sed -i '/^extern void __init mnt_init/a int path_umount(struct path *path, int flags);' $(srctree)/fs/internal.h;)
-$(info -- KSU_NEXT: adding 'int path_umount(struct path *path, int flags);' to $(srctree)/fs/internal.h)
+$(error -- KernelSU-Next: fs/internal.h has no declaration of path_umount())
 endif
 
 ifneq ($(shell grep -q "atomic_t filter_count;" $(srctree)/include/linux/seccomp.h; echo $$?),0)
-$(info -- KSU_NEXT: patching struct seccomp for filter_count)
-$(shell sed -i \
-        -e '/int mode;/a\	atomic_t filter_count;' \
-        -e '/#include <linux\/thread_info.h>/a\#include <linux/atomic.h>' \
-$(srctree)/include/linux/seccomp.h)
+$(error -- KernelSU-Next: include/linux/seccomp.h has no filter_count in struct seccomp)
 endif
 
 # security/selinux backports
 ifneq ($(shell grep -q "selinux_inode(inode)" $(srctree)/security/selinux/hooks.c; echo $$?),0)
-$(info -- KSU_NEXT: patching selinux/hooks.c for selinux_inode)
-$(shell sed -i \
-        -e 's/struct inode_security_struct \*isec = inode->i_security/struct inode_security_struct *isec = selinux_inode(inode)/g' \
-        -e 's/return inode->i_security/return selinux_inode(inode)/g' \
-        -e 's/\bisec = inode->i_security;/isec = selinux_inode(inode);/' \
-$(srctree)/security/selinux/hooks.c)
+$(error -- KernelSU-Next: security/selinux/hooks.c has no use of selinux_inode())
 endif
 
 ifneq ($(shell grep -Eq 'selinux_cred\(.*\)' $(srctree)/security/selinux/hooks.c; echo $$?),0)
-$(info -- KSU_NEXT: patching selinux/hooks.c for selinux_cred)
-$(shell sed -i \
-        -e 's/tsec = cred->security;/tsec = selinux_cred(cred);/g' \
-        -e 's/const struct task_security_struct \*tsec = cred->security;/const struct task_security_struct *tsec = selinux_cred(cred);/g' \
-        -e 's/const struct task_security_struct \*tsec = current_security();/const struct task_security_struct *tsec = selinux_cred(current_cred());/g' \
-        -e 's/old_tsec = current_security();/old_tsec = selinux_cred(current_cred());/g' \
-        -e 's/new_tsec = bprm->cred->security;/new_tsec = selinux_cred(bprm->cred);/g' \
-        -e 's/tsec = new->security;/tsec = selinux_cred(new);/g' \
-        -e 's/tsec = new_creds->security;/tsec = selinux_cred(new_creds);/g' \
-        -e 's/old_tsec = old->security;/old_tsec = selinux_cred(old);/g' \
-        -e 's/const struct task_security_struct \*old_tsec = old->security;/const struct task_security_struct *old_tsec = selinux_cred(old);/g' \
-        -e 's/struct task_security_struct \*tsec = new->security;/struct task_security_struct *tsec = selinux_cred(new);/g' \
-        -e 's/__tsec = current_security();/__tsec = selinux_cred(current_cred());/' \
-        -e 's/__tsec = __task_cred(p)->security;/__tsec = selinux_cred(__task_cred(p));/' \
-        -e 's/current_security()/selinux_cred(current_cred())/g' \
-        -e 's/old->security/selinux_cred(old)/g' \
-$(srctree)/security/selinux/hooks.c)
+$(error -- KernelSU-Next: security/selinux/hooks.c has no use of selinux_cred())
 endif
 
 ifneq ($(shell grep -q "selinux_inode(inode)" $(srctree)/security/selinux/selinuxfs.c; echo $$?),0)
-$(info -- KSU_NEXT: patching selinux/selinuxfs.c for selinux_inode)
-$(shell sed -i 's/(struct inode_security_struct \*)inode->i_security/selinux_inode(inode)/g' $(srctree)/security/selinux/selinuxfs.c)
+$(error -- KernelSU-Next: security/selinux/selinuxfs.c has no use of selinux_inode())
 endif
 
 ifneq ($(shell grep -q "selinux_cred" $(srctree)/security/selinux/xfrm.c; echo $$?),0)
-$(info -- KSU_NEXT: patching selinux/xfrm.c for selinux_cred)
-$(shell sed -i 's/const struct task_security_struct \*tsec = current_security();/const struct task_security_struct *tsec = selinux_cred(current_cred());/g' $(srctree)/security/selinux/xfrm.c)
+$(error -- KernelSU-Next: security/selinux/xfrm.c has no use of selinux_cred())
 endif
 
 ifneq ($(shell grep -q "selinux_inode" $(srctree)/security/selinux/include/objsec.h; echo $$?),0)
-$(info -- KSU_NEXT: patching selinux/include/objsec.h for selinux_inode)
-$(shell sed -i '/#endif \/\* _SELINUX_OBJSEC_H_ \*\//i\static inline struct inode_security_struct *selinux_inode(\n\t\t\t\t\t\tconst struct inode *inode)\n{\n\treturn inode->i_security;\n}\n' $(srctree)/security/selinux/include/objsec.h)
+$(error -- KernelSU-Next: security/selinux/include/objsec.h has no selinux_inode())
 endif
 
 ifneq ($(shell grep -q "task_security_struct\s\+\*selinux_cred" $(srctree)/security/selinux/include/objsec.h; echo $$?),0)
-$(info -- KSU_NEXT: patching selinux/include/objsec.h for selinux_cred)
-$(shell sed -i '/#endif \/\* _SELINUX_OBJSEC_H_ \*\//i\static inline struct task_security_struct *selinux_cred(const struct cred *cred)\n{\n\treturn cred->security;\n}\n' $(srctree)/security/selinux/include/objsec.h)
+$(error -- KernelSU-Next: security/selinux/include/objsec.h has no selinux_cred())
 endif
+
+endif # CONFIG_KSU
 
 # SELinux drivers check
 ifeq ($(shell grep -q "current_sid(void)" $(srctree)/security/selinux/include/objsec.h; echo $$?),0)
