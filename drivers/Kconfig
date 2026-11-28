@@ -265,4 +265,14 @@ source "drivers/spu_verify/Kconfig"
 
 source "drivers/perf_mgr/Kconfig"
 
+# drivers/kernelsu/Kconfig makes KSU "default y". It is an unmodified import,
+# so the default is overridden here instead: the first default of a symbol
+# wins. KernelSU is only built when a configuration asks for it, see
+# arch/arm64/configs/ksu.config.
+config KSU
+	tristate
+	default n
+
+source "drivers/kernelsu/Kconfig"
+
 endmenu
