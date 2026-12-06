@@ -690,7 +690,7 @@ static int fastrpc_mmap_remove(struct fastrpc_file *fl, uintptr_t va,
 	hlist_for_each_entry_safe(map, n, &me->maps, hn) {
 		if (map->refs == 1 && map->raddr == va &&
 			map->raddr + map->len == va + len &&
-			/*Remove map if not used in process initialization*/
+			/* Remove map if not used in process initialization */
 			!map->is_filemap) {
 			match = map;
 			hlist_del_init(&map->hn);
@@ -704,11 +704,13 @@ static int fastrpc_mmap_remove(struct fastrpc_file *fl, uintptr_t va,
 	}
 	hlist_for_each_entry_safe(map, n, &fl->maps, hn) {
 		/* Remove if only one reference map and no context map */
-		if (map->refs == 1 && !map->ctx_refs && map->raddr == va &&
+		if (map->refs == 1 &&
+			!map->ctx_refs &&
+			map->raddr == va &&
 			map->raddr + map->len == va + len &&
 			/* Remove map only if it isn't being used by DSP */
 			!map->dma_handle_refs &&
-			/*Remove map if not used in process initialization*/
+			/* Remove map if not used in process initialization */
 			!map->is_filemap) {
 			match = map;
 			hlist_del_init(&map->hn);
@@ -746,8 +748,9 @@ static void fastrpc_mmap_free(struct fastrpc_mmap *map, uint32_t flags)
 	if (map->flags == ADSP_MMAP_HEAP_ADDR ||
 				map->flags == ADSP_MMAP_REMOTE_HEAP_ADDR) {
 		spin_lock(&me->hlock);
-		map->refs--;
-		if (!map->refs && !map->ctx_refs)
+		if (map->refs)
+			map->refs--;
+		if (!map->refs)
 			hlist_del_init(&map->hn);
 		spin_unlock(&me->hlock);
 		if (map->refs > 0)
@@ -755,14 +758,13 @@ static void fastrpc_mmap_free(struct fastrpc_mmap *map, uint32_t flags)
 	} else {
 		if (map->refs)
 			map->refs--;
-		/* flags is passed as 1 during fastrpc_file_free (ie process
-		 * exit), so that maps will be cleared even though references
-		 * are present.
+		/* flags is passed as 1 during fastrpc_file_free
+		 * (ie process exit), so that maps will be cleared
+		 * even though references are present.
 		 */
-		if (flags || (!map->refs && !map->ctx_refs &&
-				!map->dma_handle_refs))
+		if (!map->refs && !map->ctx_refs && !map->dma_handle_refs)
 			hlist_del_init(&map->hn);
-		else
+		if (map->refs > 0 && !flags)
 			return;
 	}
 	if (map->flags == ADSP_MMAP_HEAP_ADDR ||
@@ -1489,8 +1491,8 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 	int handles, bufs = inbufs + outbufs;
 	uintptr_t args;
 	size_t rlen = 0, copylen = 0, metalen = 0, lrpralen = 0;
-	int i, j, oix;
-	int err = 0;
+	int i, oix;
+	int err = 0, j = 0;
 	int mflags = 0;
 	uint64_t *fdlist;
 	uint32_t *crclist;
@@ -1531,29 +1533,18 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 			err = fastrpc_mmap_create(ctx->fl, ctx->fds[i],
 					FASTRPC_ATTR_NOVA, 0, 0, dmaflags,
 					&ctx->maps[i]);
+		if (!err && ctx->maps[i])
+			ctx->maps[i]->dma_handle_refs++;
 		if (err) {
 			for (j = bufs; j < i; j++) {
-				/*
-				 * Due to error decrement refs count before
-				 * mmap free for each in/out handle, if map
-				 * created
-				 */
 				if (ctx->maps[j] &&
 					ctx->maps[j]->dma_handle_refs) {
 					ctx->maps[j]->dma_handle_refs--;
 					fastrpc_mmap_free(ctx->maps[j], 0);
-					ctx->maps[j] = NULL;
 				}
 			}
 			mutex_unlock(&ctx->fl->map_mutex);
 			goto bail;
-		} else if (ctx->maps[i]) {
-			/*
-			 * Increment refs count for in/out handle if map
-			 * created and no error, indicate map under use in
-			 * remote call
-			 */
-			ctx->maps[i]->dma_handle_refs++;
 		}
 		ipage += 1;
 	}
@@ -1662,16 +1653,14 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 		rpra[i].buf.pv = lrpra[i].buf.pv = buf;
 	}
 	PERF_END);
-	/*
-	 * Since we are not holding map_mutex during get args whole time
+	/* Since we are not holidng map_mutex during get args whole time
 	 * it is possible that dma handle map may be removed by some invalid
 	 * fd passed by DSP. Inside the lock check if the map present or not
 	 */
 	mutex_lock(&ctx->fl->map_mutex);
 	for (i = bufs; i < bufs + handles; ++i) {
 		struct fastrpc_mmap *mmap = NULL;
-
-		/* check if map was created */
+		/* check if map  was created */
 		if (ctx->maps[i]) {
 			/* check if map still exist */
 			if (!fastrpc_mmap_find(ctx->fl, ctx->fds[i], 0, 0,
@@ -1680,12 +1669,12 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 					pages[i].addr = mmap->phys;
 					pages[i].size = mmap->size;
 				}
+
 			} else {
 				/* map already freed by some other call */
 				mutex_unlock(&ctx->fl->map_mutex);
-				pr_err("adsprpc: %s: could not find map associated with dma handle fd %d\n",
-					__func__, ctx->fds[i]);
-				err = -EFAULT;
+				pr_err("could not find map associated with dma handle fd %d\n",
+					ctx->fds[i]);
 				goto bail;
 			}
 		}
@@ -1821,11 +1810,6 @@ static int put_args(uint32_t kernel, struct smq_invoke_ctx *ctx,
 				break;
 			if (!fastrpc_mmap_find(ctx->fl, (int)fdlist[i], 0, 0,
 						0, 0, &mmap)) {
-				/*
-				 * Free the map only if a DMA handle reference
-				 * is held, i.e. the fd really is a DMA handle
-				 * of a pending remote call
-				 */
 				if (mmap && mmap->dma_handle_refs) {
 					mmap->dma_handle_refs = 0;
 					fastrpc_mmap_free(mmap, 0);
