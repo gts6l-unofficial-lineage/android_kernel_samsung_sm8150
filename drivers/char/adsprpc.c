@@ -1675,6 +1675,7 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 				mutex_unlock(&ctx->fl->map_mutex);
 				pr_err("could not find map associated with dma handle fd %d\n",
 					ctx->fds[i]);
+				err = -EFAULT;
 				goto bail;
 			}
 		}
