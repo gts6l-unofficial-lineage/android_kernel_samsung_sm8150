@@ -3106,10 +3106,11 @@ static int msm_pcm_get_out_chs(struct snd_kcontrol *kcontrol,
 static int msm_pcm_put_out_chs(struct snd_kcontrol *kcontrol,
 				struct snd_ctl_elem_value *ucontrol)
 {
-	u16 fe_id = 0, out_ch = 0;
+	u16 fe_id = 0;
+	long out_ch = ucontrol->value.integer.value[0];
+
 	fe_id = ((struct soc_multi_mixer_control *)
 			kcontrol->private_value)->shift;
-	out_ch = ucontrol->value.integer.value[0];
 	if (fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
 		pr_err("%s: invalid FE %d\n", __func__, fe_id);
 		return -EINVAL;
@@ -3120,12 +3121,11 @@ static int msm_pcm_put_out_chs(struct snd_kcontrol *kcontrol,
 			(unsigned int)(ucontrol->value.integer.value[0]));
 	if (out_ch < 0 ||
 		out_ch > ADM_MAX_CHANNELS) {
-		pr_err("%s: invalid output channel %d\n", __func__,
+		pr_err("%s: invalid output channel %ld\n", __func__,
 				out_ch);
 		return -EINVAL;
 	}
-	channel_mixer[fe_id].output_channel =
-			(unsigned int)(ucontrol->value.integer.value[0]);
+	channel_mixer[fe_id].output_channel = (unsigned int)out_ch;
 
 	return 1;
 }
