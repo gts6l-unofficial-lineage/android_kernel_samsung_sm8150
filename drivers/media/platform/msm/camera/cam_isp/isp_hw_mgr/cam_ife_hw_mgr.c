@@ -3149,7 +3149,7 @@ static int cam_isp_blob_clock_update(
 	return rc;
 }
 
-static int cam_isp_packet_generic_blob_handler(void *user_data,
+static int cam_isp_packet_generic_blob_handler_kcopy(void *user_data,
 	uint32_t blob_type, uint32_t blob_size, uint8_t *blob_data)
 {
 	int rc = 0;
@@ -3333,6 +3333,37 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 		CAM_WARN(CAM_ISP, "Invalid blob type %d", blob_type);
 		break;
 	}
+
+	return rc;
+}
+
+/*
+ * The blob lives in a command buffer that user space keeps mapped and can
+ * rewrite while it is parsed; work on a kernel copy so that the sizes and
+ * counts checked are the ones used.
+ */
+static int cam_isp_packet_generic_blob_handler(void *user_data,
+	uint32_t blob_type, uint32_t blob_size, uint8_t *blob_data)
+{
+	int rc;
+	uint8_t *blob_copy = NULL;
+
+	if (!blob_data || (blob_size == 0) || !user_data) {
+		CAM_ERR(CAM_ISP, "Invalid args data %pK size %u info %pK",
+			blob_data, blob_size, user_data);
+		return -EINVAL;
+	}
+
+	rc = cam_common_mem_kdup((void **)&blob_copy, blob_data, blob_size);
+	if (rc) {
+		CAM_ERR(CAM_ISP, "Alloc and copy of blob %u failed",
+			blob_type);
+		return rc;
+	}
+
+	rc = cam_isp_packet_generic_blob_handler_kcopy(user_data, blob_type,
+		blob_size, blob_copy);
+	cam_common_mem_free(blob_copy);
 
 	return rc;
 }
