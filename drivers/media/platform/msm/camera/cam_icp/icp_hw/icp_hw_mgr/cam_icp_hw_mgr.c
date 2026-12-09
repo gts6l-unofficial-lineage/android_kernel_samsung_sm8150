@@ -3909,6 +3909,10 @@ static int cam_icp_process_generic_cmd_buffer(
 		if (!cmd_desc[i].length)
 			continue;
 
+		rc = cam_packet_util_validate_cmd_desc(&cmd_desc[i]);
+		if (rc)
+			return rc;
+
 		if (cmd_desc[i].meta_data != CAM_ICP_CMD_META_GENERIC_BLOB)
 			continue;
 
