@@ -3537,6 +3537,14 @@ static int cam_icp_mgr_process_cmd_desc(struct cam_icp_hw_mgr *hw_mgr,
 				*fw_cmd_buf_iova_addr = 0;
 				return rc;
 			}
+			if ((len <= cmd_desc[i].offset) ||
+				(cmd_desc[i].size < cmd_desc[i].length) ||
+				((len - cmd_desc[i].offset) <
+				cmd_desc[i].length)) {
+				CAM_ERR(CAM_ICP, "Invalid offset or length");
+				*fw_cmd_buf_iova_addr = 0;
+				return -EINVAL;
+			}
 			cpu_addr = cpu_addr + cmd_desc[i].offset;
 		}
 	}
