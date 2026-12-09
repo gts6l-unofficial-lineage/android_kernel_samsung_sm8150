@@ -3494,6 +3494,8 @@ static int cam_icp_mgr_process_cmd_desc(struct cam_icp_hw_mgr *hw_mgr,
 	int i, j, k;
 	uint64_t addr;
 	size_t len;
+	size_t cpu_len = 0;
+	uint32_t frames_in_batch;
 	struct cam_cmd_buf_desc *cmd_desc = NULL;
 	uintptr_t cpu_addr = 0;
 	struct ipe_frame_process_data *frame_process_data = NULL;
@@ -3545,6 +3547,7 @@ static int cam_icp_mgr_process_cmd_desc(struct cam_icp_hw_mgr *hw_mgr,
 				*fw_cmd_buf_iova_addr = 0;
 				return -EINVAL;
 			}
+			cpu_len = len - cmd_desc[i].offset;
 			cpu_addr = cpu_addr + cmd_desc[i].offset;
 		}
 	}
@@ -3557,7 +3560,22 @@ static int cam_icp_mgr_process_cmd_desc(struct cam_icp_hw_mgr *hw_mgr,
 	if (ctx_data->icp_dev_acquire_info->dev_type !=
 		CAM_ICP_RES_TYPE_BPS) {
 		CAM_DBG(CAM_ICP, "cpu addr = %zx", cpu_addr);
+		if (cpu_len < offsetof(struct ipe_frame_process_data,
+			framesets)) {
+			CAM_ERR(CAM_ICP, "IPE cmd buf too small: %zu", cpu_len);
+			return -EINVAL;
+		}
 		frame_process_data = (struct ipe_frame_process_data *)cpu_addr;
+		/* shared with user space: read the count once */
+		frames_in_batch = READ_ONCE(frame_process_data->frames_in_batch);
+		if ((frames_in_batch > MAX_HFR_GROUP) ||
+			((cpu_len - offsetof(struct ipe_frame_process_data,
+			framesets)) / sizeof(struct frame_set) <
+			frames_in_batch)) {
+			CAM_ERR(CAM_ICP, "Invalid frames_in_batch %u len %zu",
+				frames_in_batch, cpu_len);
+			return -EINVAL;
+		}
 		CAM_DBG(CAM_ICP, "%u %u %u", frame_process_data->max_num_cores,
 			frame_process_data->target_time,
 			frame_process_data->frames_in_batch);
@@ -3567,7 +3585,7 @@ static int cam_icp_mgr_process_cmd_desc(struct cam_icp_hw_mgr *hw_mgr,
 		frame_process_data->ubwc_stats_buffer_addr = 0;
 		frame_process_data->cdm_buffer_addr = 0;
 		frame_process_data->cdm_prog_base = 0;
-		for (i = 0; i < frame_process_data->frames_in_batch; i++) {
+		for (i = 0; i < frames_in_batch; i++) {
 			ipe_set = &frame_process_data->framesets[i];
 			for (j = 0; j < IPE_IO_IMAGES_MAX; j++) {
 				for (k = 0; k < MAX_NUM_OF_IMAGE_PLANES; k++) {
@@ -3578,6 +3596,10 @@ static int cam_icp_mgr_process_cmd_desc(struct cam_icp_hw_mgr *hw_mgr,
 		}
 	} else {
 		CAM_DBG(CAM_ICP, "cpu addr = %zx", cpu_addr);
+		if (cpu_len < sizeof(struct bps_frame_process_data)) {
+			CAM_ERR(CAM_ICP, "BPS cmd buf too small: %zu", cpu_len);
+			return -EINVAL;
+		}
 		bps_frame_process_data =
 			(struct bps_frame_process_data *)cpu_addr;
 		CAM_DBG(CAM_ICP, "%u %u",
