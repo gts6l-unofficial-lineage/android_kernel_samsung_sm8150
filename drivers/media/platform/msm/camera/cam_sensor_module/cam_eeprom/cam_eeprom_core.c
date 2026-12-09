@@ -2005,6 +2005,13 @@ static int cam_eeprom_read_memory(struct cam_eeprom_ctrl_t *e_ctrl,
 #if 1
 			size = emap[j].mem.valid_size;
 			addr = emap[j].mem.addr;
+			if ((addr > block->num_data) ||
+				(size > block->num_data - addr)) {
+				CAM_ERR(CAM_EEPROM,
+					"map %d addr 0x%x size 0x%x outside cal data 0x%x",
+					j, addr, size, block->num_data);
+				return -EINVAL;
+			}
 			memptr = block->mapdata + addr;
 
 			CAM_DBG(CAM_EEPROM, "[%d / %d] memptr = %pK, addr = 0x%X, size = 0x%X, subdev = %d",
@@ -2517,6 +2524,11 @@ static int32_t cam_eeprom_parse_memory_map(
 			map[*num_map - 1].pageen.delay = i2c_uncond_wait->delay;
 		} else if (generic_op_code ==
 			CAMERA_SENSOR_WAIT_OP_COND) {
+			if (remain_buf_len <
+				sizeof(struct cam_cmd_conditional_wait)) {
+				CAM_ERR(CAM_EEPROM, "not enough buffer");
+				return -EINVAL;
+			}
 			i2c_poll = (struct cam_cmd_conditional_wait *)cmd_buf;
 			cmd_length_in_bytes =
 				sizeof(struct cam_cmd_conditional_wait);
@@ -2566,6 +2578,11 @@ static int32_t cam_eeprom_calc_calmap_size(struct cam_eeprom_ctrl_t *e_ctrl)
 
 	for (i = 0; i < e_ctrl->cal_data.num_map; i++) {
 		minLocal = map[i].mem.addr;
+		if (map[i].mem.valid_size > U32_MAX - minLocal) {
+			CAM_ERR(CAM_EEPROM, "map %d addr 0x%x size 0x%x overflows",
+				i, minLocal, map[i].mem.valid_size);
+			return 0;
+		}
 		maxLocal = minLocal + map[i].mem.valid_size;
 
 		if(minMap > minLocal)
@@ -2922,7 +2939,11 @@ static int32_t cam_eeprom_get_customInfo(struct cam_eeprom_ctrl_t *e_ctrl,
 	struct cam_packet *csl_packet)
 {
 	struct cam_buf_io_cfg *io_cfg;
-	uint32_t              i = 0;
+	uint32_t              i = 0, j = 0;
+	size_t                plane_offset;
+	int32_t               mem_handle;
+	size_t                remain_len = 0;
+	uint8_t               *buf_end = NULL;
 	int                   rc = 0;
 	uintptr_t             buf_addr;
 	size_t                buf_size;
@@ -2938,6 +2959,8 @@ static int32_t cam_eeprom_get_customInfo(struct cam_eeprom_ctrl_t *e_ctrl,
 	io_cfg = (struct cam_buf_io_cfg *) ((uint8_t *)
 		&csl_packet->payload +
 		csl_packet->io_configs_offset);
+	plane_offset = io_cfg->offsets[0];
+	mem_handle   = io_cfg->mem_handle[0];
 
 	CAM_INFO(CAM_EEPROM, "number of IO configs: %d:",
 		csl_packet->num_io_configs);
@@ -2945,8 +2968,18 @@ static int32_t cam_eeprom_get_customInfo(struct cam_eeprom_ctrl_t *e_ctrl,
 	for (i = 0; i < csl_packet->num_io_configs; i++) {
 		CAM_INFO(CAM_EEPROM, "Direction: %d:", io_cfg->direction);
 		if (io_cfg->direction == CAM_BUF_OUTPUT) {
-			rc = cam_mem_get_cpu_buf(io_cfg->mem_handle[0],
+			rc = cam_mem_get_cpu_buf(mem_handle,
 				&buf_addr, &buf_size);
+			if (rc) {
+				CAM_ERR(CAM_EEPROM, "Fail in get buffer: %d",
+					rc);
+				return rc;
+			}
+			if (buf_size <= plane_offset) {
+				CAM_ERR(CAM_EEPROM, "Not enough buffer");
+				return -EINVAL;
+			}
+			remain_len = buf_size - plane_offset;
 			CAM_INFO(CAM_EEPROM, "buf_addr : %pK, buf_size : %zu",
 				(void *)buf_addr, buf_size);
 
@@ -2956,9 +2989,10 @@ static int32_t cam_eeprom_get_customInfo(struct cam_eeprom_ctrl_t *e_ctrl,
 					"invalid buffer to copy data");
 				return -EINVAL;
 			}
-			read_buffer += io_cfg->offsets[0];
+			read_buffer += plane_offset;
+			buf_end = read_buffer + remain_len;
 
-			if (buf_size < e_ctrl->cal_data.num_data) {
+			if (remain_len < e_ctrl->cal_data.num_data) {
 				CAM_ERR(CAM_EEPROM,
 					"failed to copy, Invalid size");
 				return -EINVAL;
@@ -2970,15 +3004,28 @@ static int32_t cam_eeprom_get_customInfo(struct cam_eeprom_ctrl_t *e_ctrl,
 			memset(&ConfigInfo, 0x00, sizeof(ConfigInfo_t) * MAX_CONFIG_INFO_IDX);
 
 			pBuf = read_buffer;
-			if(strcmp(pBuf, strConfigName) == 0) {
+			if ((remain_len >= strlen(strConfigName) + 1 +
+				2 * sizeof(uint32_t)) &&
+				(memcmp(pBuf, strConfigName,
+				strlen(strConfigName) + 1) == 0)) {
 				pBuf += strlen(strConfigName)+1+sizeof(uint32_t);
 
 				memcpy(&nConfig, pBuf, sizeof(uint32_t));
 				pBuf += sizeof(uint32_t);
 
 				CAM_ERR(CAM_EEPROM, "nConfig: %d", nConfig);
-				for(i = 0; i < nConfig; i ++) {
+				if (nConfig > (size_t)(buf_end - pBuf) /
+					(MaximumCustomStringLength +
+					sizeof(uint32_t))) {
+					CAM_ERR(CAM_EEPROM,
+						"nConfig %u exceeds buffer",
+						nConfig);
+					return -EINVAL;
+				}
+				for (j = 0; j < nConfig; j++) {
 					memcpy(configString, pBuf, MaximumCustomStringLength);
+					configString[MaximumCustomStringLength - 1] =
+						'\0';
 					pBuf += MaximumCustomStringLength;
 
 					memcpy(&configValue, pBuf, sizeof(uint32_t));
