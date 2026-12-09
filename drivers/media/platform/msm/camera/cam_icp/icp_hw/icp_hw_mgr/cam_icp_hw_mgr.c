@@ -4744,6 +4744,19 @@ static int cam_icp_get_acquire_info(struct cam_icp_hw_mgr *hw_mgr,
 		return -EFAULT;
 	}
 
+	/* To make sure num_out_res is same as allocated */
+	if ((ctx_data->icp_dev_acquire_info->num_out_res !=
+		icp_dev_acquire_info.num_out_res) ||
+		(ctx_data->icp_dev_acquire_info->dev_type !=
+		icp_dev_acquire_info.dev_type) ||
+		(ctx_data->icp_dev_acquire_info->secure_mode !=
+		icp_dev_acquire_info.secure_mode)) {
+		CAM_ERR(CAM_ICP, "acquire info got changed");
+		kfree(ctx_data->icp_dev_acquire_info);
+		ctx_data->icp_dev_acquire_info = NULL;
+		return -EFAULT;
+	}
+
 	CAM_INFO(CAM_ICP, "%x %x %x %x %x %x %x",
 		ctx_data->icp_dev_acquire_info->dev_type,
 		ctx_data->icp_dev_acquire_info->in_res.format,
