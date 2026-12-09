@@ -31,7 +31,7 @@
 #define UINT64_MAX              (u64)(~((u64)0))
 #endif
 
-static const char isp_dev_name[] = "isp";
+static const char isp_dev_name[] = "cam-isp";
 
 #define INC_STATE_MONITOR_HEAD(head) \
 	(atomic64_add_return(1, head) % \
